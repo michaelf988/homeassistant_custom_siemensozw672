@@ -26,6 +26,7 @@ from .const import DEFAULT_HTTPRETRIES
 from .const import DEFAULT_SCANINTERVAL
 from .const import DEFAULT_USE_DEVICE_LONGNAME
 from .const import DEFAULT_OPTIONS
+from .const import CONF_TREESTAMP
 from .const import CONF_USE_DEVICE_LONGNAME
 from .const import CONF_VERIFY_SSL
 from .const import CONF_VERSION
@@ -324,17 +325,23 @@ class SiemensOzw672FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             menutreeid=device["Id"]
             ### Get the System Info as discovery used Serial Number of the OZW672 and Serial Number of the Device.
             self._sysinfo = await self._get_sysinfo()
-            self._data[CONF_DEVICE_ID]=f'{self._sysinfo["SerialNr"]}:{device["Text"]["Long"]}' #Redundant code - used as a default
-            for d in self.alldevices:
-                d_ident = f'{d["Addr"]} {d["Type"]}'
-                if d_ident == device["Text"]["Long"]:
-                    self._data[CONF_DEVICE_ID]=f'{self._sysinfo["SerialNr"]}:{d["SerialNr"]}'
+            self._data[CONF_DEVICE_ID] = self._device_id(device["Text"]["Long"])
             self._devserialnumber = self._data[CONF_DEVICE_ID]
             ### Support updating an existing device
             existing_entry = self.async_entry_for_existingdevice(self._data[CONF_DEVICE_ID])
             if existing_entry:
                 self._existing_entry = existing_entry
                 self._datapoints = list(existing_entry.data.get(CONF_DATAPOINTS) or [])
+                # Only the naming was asked for here. Starting from the defaults
+                # reset the polling intervals, the certificate check and the
+                # disabled domains every time a datapoint was added.
+                self._options = {
+                    **self._options,
+                    **existing_entry.options,
+                    CONF_PREFIX_FUNCTION: user_input[CONF_PREFIX_FUNCTION],
+                    CONF_PREFIX_OPLINE: user_input[CONF_PREFIX_OPLINE],
+                    CONF_USE_DEVICE_LONGNAME: user_input[CONF_USE_DEVICE_LONGNAME],
+                }
                 # Detect if a change to the naming has occurred and updated all.
                 _LOGGER.debug(f'Found existing datapoints: {self._datapoints}')
             await self.async_set_unique_id(self._devserialnumber)
@@ -360,6 +367,9 @@ class SiemensOzw672FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
             self._data[CONF_MENUITEMS]=selected
             self._alldevicemenuitems=list(selected)
             _LOGGER.debug(f"Found: CONF_MENUITEMS: {self._data[CONF_MENUITEMS]}")
+            if not selected and self.source == config_entries.SOURCE_RECONFIGURE:
+                # Nothing to add: the user only wanted to change the connection.
+                return self._async_finish()
             ### Now we have selected a list of Functions/MenuItems/DataPointItmes to monitor, recursively call a function to enable the user to select entities to monitor.
             return await self.async_step_submenu()
         else:
@@ -441,19 +451,106 @@ class SiemensOzw672FlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
         else:
             dev_title = self._data[CONF_DEVICE]
         if self._existing_entry is not None:
+            entry = self._existing_entry
+            if self.source == config_entries.SOURCE_RECONFIGURE:
+                # The name was not asked for, so one the user picked stays.
+                dev_title = entry.title
             # The device is already configured. Updating that entry keeps its
             # entities and history; creating a second entry with the same unique
             # id used to duplicate every entity instead.
             self.hass.config_entries.async_update_entry(
-                self._existing_entry,
-                title=dev_title,
-                data=self._data,
-                options=self._options,
+                entry, title=dev_title, data=self._data, options=self._options
             )
+            if not entry.update_listeners:
+                # A loaded entry reloads itself on an update. One that is not
+                # loaded, say because the device got a new address, has to be told.
+                self.hass.config_entries.async_schedule_reload(entry.entry_id)
             return self.async_abort(reason="reconfigure_successful")
         return self.async_create_entry(
             title=dev_title, data=self._data, options=self._options
         )
+
+    def _device_id(self, longname: str) -> str:
+        """Identify a device by the serial numbers of the OZW672 and of itself.
+
+        `longname` is what the menu tree calls it, "<address> <type>".
+        """
+        serial = longname  # Only if the device list does not know the device.
+        for device in self.alldevices:
+            if f'{device["Addr"]} {device["Type"]}' == longname:
+                serial = device["SerialNr"]
+        return f'{self._sysinfo["SerialNr"]}:{serial}'
+
+    async def async_step_reconfigure(self, user_input=None):
+        """Change the connection of an existing entry, or add datapoints to it.
+
+        Continues with the same menus as the setup, but the device is known and the
+        connection filled in. The idea comes from the original repository
+        (johnaherninfotrack, 61c9c56).
+        """
+        entry = self._get_reconfigure_entry()
+        errors = {}
+        if user_input is not None:
+            connection = {
+                **user_input,
+                CONF_PASSWORD: user_input.get(CONF_PASSWORD) or entry.data.get(CONF_PASSWORD, ""),
+            }
+            error = await self._async_prepare_reconfigure(entry, connection)
+            if error is None:
+                return await self.async_step_mainmenu()
+            errors["base"] = error
+        shown = {**entry.data, **(user_input or {})}
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema({
+                vol.Required(CONF_PROTOCOL, default=shown.get(CONF_PROTOCOL, "http")):
+                    selector.SelectSelector(selector.SelectSelectorConfig(options=PROTOCOL_OPTIONS)),
+                vol.Required(CONF_HOST, default=shown.get(CONF_HOST, "")): str,
+                vol.Required(CONF_USERNAME, default=shown.get(CONF_USERNAME, "")): str,
+                # Not filled in, so that the stored one is never sent to the browser.
+                vol.Optional(CONF_PASSWORD): str,
+            }),
+            errors=errors,
+            last_step=False,
+        )
+
+    async def _async_prepare_reconfigure(self, entry, connection) -> str | None:
+        """Log in, find the entry's device and load its menu, or return an error key."""
+        if not await self._test_credentials(
+            connection[CONF_HOST], connection[CONF_PROTOCOL],
+            connection[CONF_USERNAME], connection[CONF_PASSWORD],
+            DEFAULT_HTTPTIMEOUT, DEFAULT_HTTPRETRIES,
+        ):
+            return "auth"
+        menutree = await self._get_menutree("")
+        self.alldevices = await self._get_devices()
+        self._sysinfo = await self._get_sysinfo()
+        if menutree is None or self.alldevices is None or self._sysinfo is None:
+            return "cannot_connect"
+        device = next(
+            (item for item in menutree["MenuItems"]
+             if self._device_id(item["Text"]["Long"]) == entry.data.get(CONF_DEVICE_ID)),
+            None,
+        )
+        if device is None:
+            # The datapoints and entities belong to one particular controller.
+            return "wrong_device"
+        device_menu = await self._get_menutree(device["Id"])
+        if device_menu is None:
+            return "cannot_connect"
+        self._devicemenuitems = device_menu["MenuItems"]
+        self._existing_entry = entry
+        self._data = {
+            **copy.deepcopy(dict(entry.data)),
+            **connection,
+            CONF_DEVICE_LONGNAME: device["Text"]["Long"],
+        }
+        # Without the stamp the next start checks the datapoints against the menu
+        # tree, which is also what records the bus address of the new ones.
+        self._data.pop(CONF_TREESTAMP, None)
+        self._datapoints = self._data.setdefault(CONF_DATAPOINTS, [])
+        self._options = dict(entry.options)
+        return None
 
     async def async_step_reauth(self, entry_data):
         """The OZW672 rejected the stored credentials (ConfigEntryAuthFailed)."""

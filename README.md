@@ -122,9 +122,10 @@ the changed setpoint is in.
 
 ## Adding and removing datapoints later
 
-- **Adding**: run the integration's setup again and pick the same device. The existing
-  entry is updated rather than duplicated, and only datapoints you have not configured
-  yet are offered.
+- **Adding**: Settings › Devices & services › Siemens OZW672, then *Reconfigure* in the
+  menu (⋮) of the entry. The connection is filled in and the device is already known, so
+  you go straight to its menus, and only datapoints you have not configured yet are
+  offered. Running the integration's setup again for the same device works as well.
 - **Removing**: options → *Which datapoints are configured*. Untick what you no longer
   want polled.
 
@@ -133,6 +134,12 @@ stop its datapoint being polled.** The coordinator works from the configured dat
 not from entity states, so a disabled entity still costs the OZW672 a request on every
 poll. Removing it here is what actually stops that. The entity stays in the registry as
 unavailable and can be deleted there.
+
+## When the address or the login changes
+
+Use *Reconfigure* here too. Enter the new address, protocol or credentials, and leave
+everything unticked on the menu screen. The device is recognised by its serial number, so
+an address that belongs to a different one is refused. Entities and their history stay.
 
 ## When the OZW672 renumbers its datapoints
 
@@ -170,7 +177,7 @@ domains*:
 2. **Give the OZW672 a static IP, gateway and DNS**: *Home → 0.x OZW672.01 → Settings →
    Communication → Ethernet*.
 3. **Discover a few datapoints at a time.** Pick one function and at most ten datapoints
-   per run, then re-run discovery to add more. The selection screens are checkbox lists
+   per run, then use *Reconfigure* to add more. The selection screens are checkbox lists
    with a *select everything* option, and *◀ Go back to the previous step* returns to the
    previous screen if you want to change something — repeatedly, all the way back to the
    main menu.
