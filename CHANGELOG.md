@@ -17,6 +17,19 @@
   the certificate check, the pause between requests and disabled entity domains went back
   to their defaults. Only the naming options asked for in the setup are changed now.
 
+- **The minimum and maximum of number entities never followed the device**
+  ([#15](https://github.com/michaelf988/homeassistant_custom_siemensozw672/issues/15)).
+  They were read once, at discovery. On a Synco living QAX910 the comfort heating and
+  cooling setpoints limit each other, so the range moves whenever one of them is changed:
+  Home Assistant refused values the device would accept, and showed setpoints outside
+  their own range. Reloading the entry did not help.
+
+  The limits are now re-read at startup, after a write, and — for all numbers in the same
+  menu — when a value changes. The last part matters because the limit that moves belongs
+  to the *other* setpoint. The spot check that every poll makes anyway now updates them as
+  well. While nothing changes this costs no additional requests, and datapoints do not
+  have to be removed and added again.
+
 ## 0.11.0
 
 ### Fixed

@@ -52,6 +52,7 @@ from .const import (
     ISSUE_UNRESOLVED,
     MENU_SEPARATOR,
 )
+from .limits import DatapointLimits
 
 _LOGGER: logging.Logger = logging.getLogger(__package__)
 
@@ -240,11 +241,16 @@ class DatapointVerifier:
     """
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, client: SiemensOzw672ApiClient
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        client: SiemensOzw672ApiClient,
+        limits: DatapointLimits,
     ) -> None:
         self.hass = hass
         self.entry = entry
         self.client = client
+        self.limits = limits
         self._lock = asyncio.Lock()
         self._verified = False
         self._force_walk = False
@@ -398,6 +404,8 @@ class DatapointVerifier:
         expected = datapoint["DPDescr"]["Name"]
         actual = (str(datapoint.get("Id")), _norm(descr["Name"]))
         if actual[1] == _norm(expected) or actual in self._accepted:
+            # It is the right datapoint, so its limits are worth having as well.
+            self.limits.update(datapoint["Id"], descr)
             return None
         _LOGGER.warning(
             "OZW672 datapoint Id %s should be %r but the device now describes it as "

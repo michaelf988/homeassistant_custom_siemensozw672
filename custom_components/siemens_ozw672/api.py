@@ -366,7 +366,8 @@ class SiemensOzw672ApiClient:
                 # classified without the device.
                 response["Description"].setdefault("Unit", dpdata["Data"].get("Unit", ""))
                 ### This is the main place where the sensors are categorised into domains
-                ### Data Point Descriptions are only polled at the time of discovery
+                ### Data Point Descriptions are only stored at the time of discovery;
+                ### limits.py keeps Min and Max up to date from then on
                 ###
                 # Enumeration + Writeable + NOT On/Off = Select Entity
                 # Enumeration + Writeable + On/Off = Switch

@@ -18,6 +18,7 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import SiemensOzw672ApiClient, SiemensOzw672ApiError, SiemensOzw672CredentialsError
+from .limits import DatapointLimits
 from .remap import DatapointVerifier, VerificationPending
 from .const import CONF_DATAPOINTS
 from .const import CONF_DEVICE
@@ -151,6 +152,7 @@ class SiemensOzw672Runtime:
     """
 
     client: SiemensOzw672ApiClient
+    limits: DatapointLimits
     verifier: DatapointVerifier | None = None
     coordinators: dict = field(default_factory=dict)
 
@@ -179,8 +181,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     client = _build_client(hass, entry)
     # Every tier asks the verifier before it polls, so no reading is published
     # until the stored datapoint Ids are known to match the device (remap.py).
-    verifier = DatapointVerifier(hass, entry, client)
-    runtime = SiemensOzw672Runtime(client=client, verifier=verifier)
+    limits = DatapointLimits(hass, entry, client)
+    verifier = DatapointVerifier(hass, entry, client, limits)
+    runtime = SiemensOzw672Runtime(client=client, limits=limits, verifier=verifier)
 
     for priority, tier_datapoints in group_datapoints_by_priority(entry).items():
         interval = _interval_for(entry, priority)
@@ -193,6 +196,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
             client=client,
             datapoints=tier_datapoints,
             scaninterval=timedelta(seconds=interval),
+            limits=limits,
             priority=priority,
             verifier=verifier,
         )
@@ -450,6 +454,7 @@ class SiemensOzw672DataUpdateCoordinator(DataUpdateCoordinator):
         client: SiemensOzw672ApiClient,
         datapoints,
         scaninterval,
+        limits: DatapointLimits,
         priority: str = DEFAULT_PRIORITY,
         verifier: DatapointVerifier | None = None,
     ) -> None:
@@ -458,6 +463,7 @@ class SiemensOzw672DataUpdateCoordinator(DataUpdateCoordinator):
         self.platforms = []
         self.datapoints = datapoints
         self.priority = priority
+        self.limits = limits
         self.verifier = verifier
         super().__init__(
             hass, _LOGGER, name=f"{DOMAIN} ({priority})", update_interval=scaninterval
@@ -480,6 +486,8 @@ class SiemensOzw672DataUpdateCoordinator(DataUpdateCoordinator):
         if not fresh:
             return None
         self.async_set_updated_data({**(self.data or {}), **fresh})
+        self.limits.observe(fresh)
+        self.limits.written(datapoint["Id"])
         return fresh.get(datapoint["Id"])
 
     async def _async_update_data(self):
@@ -487,7 +495,9 @@ class SiemensOzw672DataUpdateCoordinator(DataUpdateCoordinator):
         try:
             if self.verifier is not None:
                 await self.verifier.async_before_poll(self.priority, self.datapoints)
-            return await self.api.async_get_data(self.datapoints)
+            readings = await self.api.async_get_data(self.datapoints)
+            self.limits.observe(readings)
+            return readings
         except VerificationPending as exception:
             raise UpdateFailed(f"Waiting for datapoint verification: {exception}") from exception
         except SiemensOzw672CredentialsError as exception:

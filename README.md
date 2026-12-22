@@ -109,6 +109,17 @@ To change the assignment later, open the integration's options and choose *Which
 datapoints are polled how often*. Config entries created before this existed are migrated
 into the medium tier.
 
+## Limits of number entities
+
+The device can change the minimum and maximum of a setpoint at any time. On a Synco living
+QAX910, for example, the comfort heating setpoint may not exceed the comfort cooling
+setpoint. The integration re-reads the limits at startup, after a write, and for all
+numbers in the same menu when one of their values changes (except energy meters). Beyond
+that, each poll refreshes the limits of at most one datapoint in its tier, in rotation.
+
+A change made on the device itself therefore shows up with the next poll of the tier that
+the changed setpoint is in.
+
 ## Adding and removing datapoints later
 
 - **Adding**: Settings › Devices & services › Siemens OZW672, then *Reconfigure* in the
