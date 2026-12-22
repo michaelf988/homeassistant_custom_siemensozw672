@@ -6,3 +6,9 @@
 # Each release of this package requires a specific minimum Python, so raise this pin and
 # the python-version in .github/workflows/validate.yml together.
 pytest-homeassistant-custom-component==0.13.357
+
+# The pin above does not cover Home Assistant's indirect dependencies: habluetooth, for
+# one, is only bounded as ">=4.0", and its 10.x release broke every test. Home Assistant
+# publishes the exact versions each release is built with, so install those.
+# The version in this URL must match the Home Assistant version named above.
+-c https://raw.githubusercontent.com/home-assistant/core/2026.8.3/homeassistant/package_constraints.txt
