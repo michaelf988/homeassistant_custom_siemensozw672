@@ -5,6 +5,7 @@ number.py (ICON_POWER was used but never imported) shipped in a release: the
 class it sits on is only reached by a *writeable* energy datapoint.
 """
 import copy
+from unittest.mock import patch
 
 import pytest
 
@@ -13,6 +14,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from .test_remap import TESTDATA_TREESTAMP
 
+from custom_components.siemens_ozw672.api import SiemensOzw672ApiClient
 from custom_components.siemens_ozw672.const import (
     CONF_DATAPOINTS,
     CONF_INTERVAL_MEDIUM,
@@ -193,7 +195,12 @@ async def test_descriptions_without_min_max_do_not_break_number_entities(hass):
         if datapoint["Id"] == "1439":
             datapoint["DPDescr"] = {"Type": "Numeric", "HAType": "number"}
 
-    await _setup(hass, datapoints=datapoints)
+    # Neither the stored description nor the one the device returns now has them.
+    with patch.object(
+        SiemensOzw672ApiClient, "async_get_description", return_value={"Type": "Numeric"}
+    ):
+        await _setup(hass, datapoints=datapoints)
+        await hass.async_block_till_done(wait_background_tasks=True)
 
     state = _state(hass, "number", DHW_SETPOINT)
     assert state.state == "52.0"
