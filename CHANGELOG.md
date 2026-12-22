@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Reconfigure, in the menu of the integration entry.** Adding datapoints meant running
+  the whole setup again: typing in the connection, then picking the device. *Reconfigure*
+  has the connection filled in, recognises the device by its serial number and goes
+  straight to its menus. It also changes the address, protocol or credentials without
+  touching anything else. Entities, their history and all options stay. The idea comes
+  from the original repository.
+
+### Fixed
+
+- **Adding datapoints by running the setup again reset all options**: polling intervals,
+  the certificate check, the pause between requests and disabled entity domains went back
+  to their defaults. Only the naming options asked for in the setup are changed now.
+
 ## 0.11.0
 
 ### Fixed

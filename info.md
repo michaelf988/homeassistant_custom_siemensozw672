@@ -35,7 +35,7 @@ maintained by [@michaelf988](https://github.com/michaelf988). Report issues with
 ## Configuration is done in the UI
 
 The OZW672 reads exactly one datapoint per HTTP request and is a small embedded web server,
-so **poll only what you need**. Discovery can be re-run later to add more datapoints — pick
+so **poll only what you need**. *Reconfigure* adds more datapoints later — pick
 one function and at most ten datapoints at a time.
 
 Every datapoint is assigned to one of three polling tiers, each with its own interval:

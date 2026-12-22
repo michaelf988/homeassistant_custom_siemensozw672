@@ -4,9 +4,12 @@ Nothing covered the flow before. Polling tiers are now chosen on the same screen
 as the datapoints themselves, because sorting a couple of hundred of them on one
 closing screen is not a thing anyone wants to do.
 """
+import copy
 from unittest.mock import patch
 
 import pytest
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import selector
 
@@ -14,18 +17,27 @@ from custom_components.siemens_ozw672.const import (
     CONF_DATAPOINTS,
     CONF_DATAPOINTS_BY_PRIORITY,
     CONF_DEVICE,
+    CONF_DEVICE_ID,
+    CONF_DEVICE_LONGNAME,
     CONF_GO_BACK,
     CONF_HOST,
+    CONF_INTERVAL_SLOW,
     CONF_MENUITEMS,
     CONF_MINOR_VERSION,
     CONF_PASSWORD,
+    CONF_PREFIX_FUNCTION,
+    CONF_PREFIX_OPLINE,
     CONF_PRIORITY,
     CONF_PROTOCOL,
     CONF_SELECT_ALL,
     CONF_SELECT_REST_SLOW,
+    CONF_TREESTAMP,
     CONF_USERNAME,
+    CONF_VERIFY_SSL,
     CONF_VERSION,
+    DEFAULT_OPTIONS,
     DOMAIN,
+    DP_ADDRESS,
     PRIORITY_FAST,
     PRIORITY_MEDIUM,
     PRIORITY_SLOW,
@@ -357,8 +369,6 @@ async def test_a_configured_datapoint_is_not_offered_again_after_a_renumbering(h
     """
     from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-    from custom_components.siemens_ozw672.const import CONF_DEVICE_ID
-
     MockConfigEntry(
         domain=DOMAIN,
         version=CONF_VERSION,
@@ -444,3 +454,187 @@ async def test_reauth_with_wrong_credentials_stays_on_the_form(hass):
     assert result["step_id"] == "reauth_confirm"
     assert result["errors"] == {"base": "auth"}
     assert entry.data[CONF_PASSWORD] == "old"
+
+
+# --- reconfiguring an existing entry -----------------------------------------
+
+DEVICE_ID = "00FD3100033C:008600004EBF"
+CONNECTION = {CONF_PROTOCOL: "http", CONF_HOST: "test", CONF_USERNAME: "user"}
+
+
+def _configured_entry(hass, **data):
+    """An entry for the TESTDATA device whose options differ from the defaults."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        version=CONF_VERSION,
+        minor_version=CONF_MINOR_VERSION,
+        unique_id=DEVICE_ID,
+        title="My heating",
+        data={
+            **CONNECTION, CONF_PASSWORD: "pass",
+            CONF_DEVICE: "RVS43",
+            CONF_DEVICE_LONGNAME: "0.1 RVS43.345/109",
+            CONF_DEVICE_ID: DEVICE_ID,
+            CONF_DATAPOINTS: [{
+                "Id": "1438", "OpLine": "3514", "Name": "DHW operating mode",
+                "MenuItem": "DHW", "WriteAccess": "true", CONF_PRIORITY: PRIORITY_FAST,
+                "DPDescr": {"Type": "Enumeration", "HAType": "switch"},
+            }],
+            **data,
+        },
+        options={**DEFAULT_OPTIONS, **CUSTOM_OPTIONS},
+    )
+    entry.add_to_hass(hass)
+    return entry
+
+
+CUSTOM_OPTIONS = {
+    CONF_INTERVAL_SLOW: 3600, CONF_VERIFY_SSL: True, "select": False,
+    CONF_PREFIX_FUNCTION: True,
+}
+
+
+async def _reconfigure(hass, entry, **changes):
+    """Open Reconfigure and submit the connection form."""
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["step_id"] == "reconfigure"
+    return await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**CONNECTION, **changes}
+    )
+
+
+async def _add_dhw_release(hass, result):
+    """From the main menu, add one datapoint and finish."""
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_MENUITEMS: [_value_with(result, CONF_MENUITEMS, "DHW")]},
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {SLOW: [_value_with(result, SLOW, "DHW release")]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    return result
+
+
+@pytest.mark.parametrize("loaded", [True, False], ids=["loaded", "not loaded"])
+async def test_reconfigure_adds_datapoints_and_keeps_everything_else(hass, loaded):
+    """The device is not asked for, and nothing but the new datapoint changes."""
+    entry = _configured_entry(hass)
+    if loaded:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    result = await _reconfigure(hass, entry)
+    assert result["step_id"] == "mainmenu"
+    result = await _add_dhw_release(hass, result)
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
+    assert {dp["Name"]: dp[CONF_PRIORITY] for dp in entry.data[CONF_DATAPOINTS]} == {
+        "DHW operating mode": PRIORITY_FAST, "DHW release": PRIORITY_SLOW,
+    }
+    assert entry.options == {**DEFAULT_OPTIONS, **CUSTOM_OPTIONS}
+    assert entry.title == "My heating"
+    assert entry.data[CONF_PASSWORD] == "pass"
+    # Running with the new selection, which was checked against the menu tree.
+    assert entry.state is ConfigEntryState.LOADED
+    assert set(hass.data[DOMAIN][entry.entry_id].coordinators) == {PRIORITY_FAST, PRIORITY_SLOW}
+    assert entry.data[CONF_TREESTAMP]
+    assert all(dp[DP_ADDRESS] for dp in entry.data[CONF_DATAPOINTS])
+
+
+async def test_abandoning_reconfigure_changes_nothing(hass):
+    entry = _configured_entry(hass)
+    before = copy.deepcopy(dict(entry.data))
+
+    result = await _reconfigure(hass, entry, **{CONF_USERNAME: "other"})
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_MENUITEMS: [_value_with(result, CONF_MENUITEMS, "DHW")]}
+    )
+    hass.config_entries.flow.async_abort(result["flow_id"])
+
+    assert entry.data == before
+
+
+async def test_reconfigure_can_change_just_the_connection(hass):
+    """The device moved to a new address, so the entry could not be loaded."""
+    entry = _configured_entry(hass, **{CONF_HOST: "192.0.2.1", CONF_USERNAME: "old"})
+    datapoints = copy.deepcopy(entry.data[CONF_DATAPOINTS])
+
+    result = await _reconfigure(hass, entry, **{CONF_PASSWORD: "new"})
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == "test"
+    assert entry.data[CONF_USERNAME] == "user"
+    assert entry.data[CONF_PASSWORD] == "new"
+    assert [dp["Id"] for dp in entry.data[CONF_DATAPOINTS]] == [dp["Id"] for dp in datapoints]
+    assert entry.state is ConfigEntryState.LOADED
+
+
+async def test_the_reconfigure_form_does_not_reveal_the_password(hass):
+    entry = _configured_entry(hass)
+
+    result = await entry.start_reconfigure_flow(hass)
+
+    shown = {
+        str(key): key.default() for key in result["data_schema"].schema
+        if not isinstance(key.default, vol.Undefined)
+    }
+    assert shown == CONNECTION
+
+
+async def test_reconfigure_refuses_a_different_device(hass):
+    entry = _configured_entry(hass, **{CONF_DEVICE_ID: "00FD3100033C:ANOTHER"})
+
+    result = await _reconfigure(hass, entry)
+
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"base": "wrong_device"}
+
+
+@pytest.mark.parametrize(("method", "answer", "error"), [
+    ("async_get_sessionid", False, "auth"),
+    ("async_get_sysinfo", None, "cannot_connect"),
+    ("async_get_devices", None, "cannot_connect"),
+    ("async_get_menutree", None, "cannot_connect"),
+])
+async def test_reconfigure_reports_a_failed_connection(hass, method, answer, error):
+    """And keeps what was typed in, so that it can be corrected."""
+    entry = _configured_entry(hass)
+
+    with patch(
+        f"custom_components.siemens_ozw672.api.SiemensOzw672ApiClient.{method}",
+        return_value=answer,
+    ):
+        result = await _reconfigure(hass, entry, **{CONF_USERNAME: "typo"})
+
+    assert result["step_id"] == "reconfigure"
+    assert result["errors"] == {"base": error}
+    username = next(k for k in result["data_schema"].schema if str(k) == CONF_USERNAME)
+    assert username.default() == "typo"
+    assert entry.data[CONF_USERNAME] == "user"
+
+
+async def test_running_the_setup_again_keeps_the_options(hass):
+    """Adding a datapoint this way reset intervals, TLS check and disabled domains."""
+    entry = _configured_entry(hass)
+
+    result = await _walk_to_datapoints(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {SLOW: [_value_with(result, SLOW, "DHW release")]}
+    )
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+    assert result["reason"] == "reconfigure_successful"
+    assert len(entry.data[CONF_DATAPOINTS]) == 2
+    # The naming is asked for on that path, and was answered with no prefixes.
+    assert entry.options == {
+        **DEFAULT_OPTIONS, **CUSTOM_OPTIONS,
+        CONF_PREFIX_FUNCTION: False, CONF_PREFIX_OPLINE: False,
+    }
