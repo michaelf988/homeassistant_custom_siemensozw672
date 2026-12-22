@@ -73,6 +73,22 @@ class SiemensOzw672NumberControlBase(SiemensOzw672Entity, NumberEntity):
     non-numeric reading.
     """
 
+    async def async_added_to_hass(self) -> None:
+        """Show new limits as soon as they are known, not only with the next poll."""
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self.coordinator.limits.async_add_listener(
+                self.config_entry["Id"], self.async_write_ha_state
+            )
+        )
+
+    def _limit(self, key: str, default: float) -> float:
+        """The limit the device reports now, or the one from discovery until then."""
+        current = self.coordinator.limits.get(self.config_entry["Id"], key)
+        if current is not None:
+            return current
+        return descr_float(self.config_entry, key, default)
+
     @property
     def native_value(self):
         """Return the reading, or None when the device reports no data."""
@@ -86,12 +102,12 @@ class SiemensOzw672NumberControlBase(SiemensOzw672Entity, NumberEntity):
     @property
     def native_min_value(self) -> float:
         """Return the lowest value the OZW672 accepts for this datapoint."""
-        return descr_float(self.config_entry, "Min", DEFAULT_MIN)
+        return self._limit("Min", DEFAULT_MIN)
 
     @property
     def native_max_value(self) -> float:
         """Return the highest value the OZW672 accepts for this datapoint."""
-        return descr_float(self.config_entry, "Max", DEFAULT_MAX)
+        return self._limit("Max", DEFAULT_MAX)
 
     @property
     def native_step(self) -> float:
